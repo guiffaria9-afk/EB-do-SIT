@@ -13,7 +13,7 @@ const EB_CREST_URL = '/assets/eb_brasao_oficial.png';
 type AppTab = 'login' | 'ranks';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>('login');
+  const [activeTab, setActiveTab] = useState<AppTab>('ranks');
   const [authConfigured, setAuthConfigured] = useState(false);
   const [authConnected, setAuthConnected] = useState(false);
   const [authUser, setAuthUser] = useState<RobloxAuthUser | null>(null);
@@ -188,7 +188,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              setActiveTab(authConnected ? 'ranks' : 'login');
+              setActiveTab('ranks');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             className="font-display text-base sm:text-xl font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"

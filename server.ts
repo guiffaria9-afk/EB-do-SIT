@@ -1270,31 +1270,21 @@ app.get(`/api/roblox/group/${TARGET_GROUP_ID}/roles`, async (_req: Request, res:
 
 app.post(`/api/roblox/group/${TARGET_GROUP_ID}/set-rank`, async (req: Request, res: Response) => {
   const originHeader = req.get('origin');
-  if (isRobloxOAuthConfigured()) {
-    if (!isAllowedRequestOrigin(originHeader)) {
-      res.status(403).json({ error: 'Origem da requisição não permitida.' });
-      return;
-    }
-    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-    if (!getOAuthSession(sid)) {
-      res.status(401).json({
-        error: 'Entre com sua conta do Roblox na aba inicial antes de alterar patentes.',
-      });
-      return;
-    }
-  } else {
-    const expectedHost = req.get('x-forwarded-host') ?? req.get('host');
-    if (originHeader && expectedHost) {
-      try {
-        const originHost = new URL(originHeader).host;
-        if (originHost !== expectedHost) {
-          res.status(403).json({ error: 'Origem da requisição não permitida.' });
-          return;
-        }
-      } catch {
-        res.status(403).json({ error: 'Origem da requisição inválida.' });
+  const expectedHost = req.get('x-forwarded-host') ?? req.get('host');
+  if (originHeader) {
+    try {
+      const originHost = new URL(originHeader).host;
+      if (isRobloxOAuthConfigured() && !isAllowedRequestOrigin(originHeader) && originHost !== expectedHost) {
+        res.status(403).json({ error: 'Origem da requisição não permitida.' });
         return;
       }
+      if (expectedHost && originHost !== expectedHost) {
+        res.status(403).json({ error: 'Origem da requisição não permitida.' });
+        return;
+      }
+    } catch {
+      res.status(403).json({ error: 'Origem da requisição inválida.' });
+      return;
     }
   }
 
