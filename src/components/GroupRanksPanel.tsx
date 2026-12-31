@@ -10,7 +10,6 @@ import {
 } from 'lucide-react';
 import type { TargetGroupMembership, TargetGroupRole } from '../types/roblox';
 import { formatCount, robloxGroupUrl } from '../utils/format';
-import { SafeImage } from './SafeImage';
 
 interface GroupRanksPanelProps {
   userId: number;
@@ -111,51 +110,36 @@ export function GroupRanksPanel({
   }
 
   return (
-    <div className="space-y-6">
-      {/* Group Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-5 border-b border-slate-200">
-        <div className="flex items-center gap-4 min-w-0">
-          <SafeImage
-            src={targetGroup.groupIconUrl}
-            alt={`Ícone do grupo ${targetGroup.groupName}`}
-            fallbackText={targetGroup.groupName}
-            className="h-14 w-14 rounded-xl object-cover bg-slate-100 shrink-0"
-          />
-          <div className="min-w-0">
-            <h3 className="text-lg font-bold text-slate-900 truncate">
-              {targetGroup.groupName}
-            </h3>
-            <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-sm text-slate-600">
-              <span>
-                Patente atual:{' '}
-                <strong className="font-semibold text-slate-900">
-                  {targetGroup.currentRoleName}
-                </strong>
-              </span>
-              <span className="text-slate-300" aria-hidden="true">
-                ·
-              </span>
-              <span className="font-mono tabular-nums text-xs text-slate-500">
-                Rank {targetGroup.currentRoleRank}
-              </span>
-              <span className="text-slate-300" aria-hidden="true">
-                ·
-              </span>
-              <span className="font-mono tabular-nums text-xs text-slate-500">
-                Grupo {targetGroup.groupId}
-              </span>
-            </p>
-          </div>
-        </div>
+    <div className="space-y-5">
+      {/* Current Rank Summary Line */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b border-[#DCE1D4]">
+        <p className="text-sm text-[#4A5A4C]">
+          Patente atual:{' '}
+          <strong className="font-semibold text-[#142016]">
+            {targetGroup.currentRoleName}
+          </strong>
+          <span className="mx-2 text-[#CBD2C4]" aria-hidden="true">
+            ·
+          </span>
+          <span className="font-mono tabular-nums text-xs text-[#5B6B5D]">
+            Rank {targetGroup.currentRoleRank}
+          </span>
+          <span className="mx-2 text-[#CBD2C4]" aria-hidden="true">
+            ·
+          </span>
+          <span className="font-mono tabular-nums text-xs text-[#5B6B5D]">
+            {visibleRoles.length} patentes
+          </span>
+        </p>
 
         <a
           href={robloxGroupUrl(targetGroup.groupId)}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-[#2563EB] hover:text-[#1D4ED8] transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#244729] hover:text-[#162D19] transition-colors whitespace-nowrap shrink-0"
         >
           <span>Abrir grupo</span>
-          <ExternalLink className="h-4 w-4" aria-hidden="true" />
+          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
         </a>
       </div>
 
@@ -163,25 +147,20 @@ export function GroupRanksPanel({
       {!targetGroup.canManageRanks && (
         <div className="flex items-start gap-3 p-4 rounded-xl bg-amber-50 border border-amber-200/80 text-sm text-amber-900">
           <Info className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
-          <div className="space-y-1">
-            <p className="font-semibold">Alteração real aguardando chave Open Cloud do Roblox</p>
-            <p className="text-amber-800 leading-relaxed">
-              Adicione <span className="font-mono text-xs font-semibold">ROBLOX_OPEN_CLOUD_API_KEY</span>{' '}
-              nos Secrets com permissões <span className="font-mono text-xs">group:read</span>,{' '}
-              <span className="font-mono text-xs">group:write</span>,{' '}
-              <span className="font-mono text-xs">group.membership:read</span> e{' '}
-              <span className="font-mono text-xs">group.membership:write</span>.
-            </p>
-          </div>
+          <p className="text-amber-800 leading-relaxed">
+            Para alterar patentes no Roblox, adicione{' '}
+            <span className="font-mono text-xs font-semibold">ROBLOX_OPEN_CLOUD_API_KEY</span> nos
+            Secrets do servidor.
+          </p>
         </div>
       )}
 
       {/* Multiple Accumulated Roles Hint */}
       {hasMultipleRoles && !targetGroup.isOwner && (
-        <div className="flex items-start gap-3 p-4 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] text-sm text-[#1E3A8A]">
-          <Info className="h-4 w-4 text-[#2563EB] shrink-0 mt-0.5" aria-hidden="true" />
+        <div className="flex items-start gap-3 p-4 rounded-xl bg-[#EEF3EA] border border-[#C7D3BF] text-sm text-[#1E3521]">
+          <Info className="h-4 w-4 text-[#244729] shrink-0 mt-0.5" aria-hidden="true" />
           <p className="leading-relaxed">
-            Este jogador está com <strong>{activeRoleIds.length} patentes</strong> atribuídas ao
+            Este integrante está com <strong>{activeRoleIds.length} patentes</strong> atribuídas ao
             mesmo tempo. Ao clicar em qualquer patente abaixo, o site remove automaticamente as
             outras e deixa apenas a escolhida.
           </p>
@@ -189,10 +168,10 @@ export function GroupRanksPanel({
       )}
 
       {targetGroup.isOwner && (
-        <div className="flex items-start gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700">
-          <Lock className="h-4 w-4 text-slate-500 shrink-0 mt-0.5" aria-hidden="true" />
+        <div className="flex items-start gap-3 p-4 rounded-xl bg-[#F4F6F1] border border-[#D5DBC9] text-sm text-[#3F4E41]">
+          <Lock className="h-4 w-4 text-[#5B6B5D] shrink-0 mt-0.5" aria-hidden="true" />
           <p>
-            Este jogador é o criador do grupo. O Roblox não permite alterar a patente do dono
+            Este integrante é o criador do grupo. O Roblox não permite alterar a patente do dono
             pela API.
           </p>
         </div>
@@ -224,98 +203,87 @@ export function GroupRanksPanel({
         </div>
       )}
 
-      {/* All Group Ranks List */}
-      <div>
-        <div className="flex items-center justify-between gap-4 mb-3">
-          <p className="text-sm font-medium text-slate-600">
-            Clique em uma patente abaixo para definir o cargo de @{username}:
-          </p>
-          <span className="font-mono tabular-nums text-xs text-slate-400 whitespace-nowrap">
-            {visibleRoles.length} patentes
-          </span>
-        </div>
+      {/* Ranks Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {visibleRoles.map((role) => {
+          const isAssigned = activeRoleIds.includes(role.id);
+          const isOnlyCurrent = isAssigned && activeRoleIds.length === 1;
+          const isLocked = !role.assignable || targetGroup.isOwner;
+          const isUpdatingThis = updatingRoleId === role.id;
+          const isDisabled = isOnlyCurrent || isLocked || updatingRoleId !== null;
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {visibleRoles.map((role) => {
-            const isAssigned = activeRoleIds.includes(role.id);
-            const isOnlyCurrent = isAssigned && activeRoleIds.length === 1;
-            const isLocked = !role.assignable || targetGroup.isOwner;
-            const isUpdatingThis = updatingRoleId === role.id;
-            const isDisabled = isOnlyCurrent || isLocked || updatingRoleId !== null;
-
-            return (
-              <button
-                key={role.id}
-                type="button"
-                disabled={isDisabled}
-                onClick={() => handleSelectRank(role)}
-                className={`group flex items-center justify-between gap-3 p-4 rounded-xl border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] min-h-[72px] ${
-                  isAssigned
-                    ? isOnlyCurrent
-                      ? 'border-[#2563EB] bg-[#EFF6FF] cursor-default'
-                      : 'border-[#2563EB]/70 bg-[#EFF6FF]/60 hover:bg-[#EFF6FF] cursor-pointer'
-                    : isUpdatingThis
-                      ? 'border-[#2563EB] bg-[#EFF6FF] cursor-wait'
-                      : isLocked
-                        ? 'border-slate-200 bg-slate-50/70 text-slate-500 cursor-not-allowed'
-                        : 'border-slate-200 bg-white hover:border-[#2563EB]/60 hover:bg-[#F8FAFF] cursor-pointer disabled:opacity-60'
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`font-mono tabular-nums text-xs font-semibold ${
-                        isAssigned ? 'text-[#2563EB]' : 'text-slate-400'
-                      }`}
-                    >
-                      Rank {role.rank}
-                    </span>
-                    <span className="text-slate-300" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="font-mono tabular-nums text-xs text-slate-400">
-                      {formatCount(role.memberCount)}{' '}
-                      {role.memberCount === 1 ? 'membro' : 'membros'}
-                    </span>
-                  </div>
-                  <p
-                    className={`mt-1 text-sm font-semibold truncate ${
-                      isAssigned
-                        ? 'text-[#1D4ED8]'
-                        : isLocked
-                          ? 'text-slate-500'
-                          : 'text-slate-900 group-hover:text-[#2563EB]'
+          return (
+            <button
+              key={role.id}
+              type="button"
+              disabled={isDisabled}
+              onClick={() => handleSelectRank(role)}
+              className={`group flex items-center justify-between gap-3 p-4 rounded-xl border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A227] min-h-[72px] ${
+                isAssigned
+                  ? isOnlyCurrent
+                    ? 'border-[#244729] bg-[#EDF2EA] cursor-default'
+                    : 'border-[#244729]/65 bg-[#EEF3EA]/70 hover:bg-[#E6EDE1] cursor-pointer'
+                  : isUpdatingThis
+                    ? 'border-[#C9A227] bg-[#FBF7E8] cursor-wait'
+                    : isLocked
+                      ? 'border-[#DCE1D4] bg-[#F6F8F4] text-[#6B7A6D] cursor-not-allowed'
+                      : 'border-[#D5DBC9] bg-white hover:border-[#244729]/60 hover:bg-[#F5F8F2] cursor-pointer disabled:opacity-60'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`font-mono tabular-nums text-xs font-semibold ${
+                      isAssigned ? 'text-[#244729]' : 'text-[#7B8A7D]'
                     }`}
                   >
-                    {role.name}
-                  </p>
+                    Rank {role.rank}
+                  </span>
+                  <span className="text-[#CBD2C4]" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="font-mono tabular-nums text-xs text-[#7B8A7D]">
+                    {formatCount(role.memberCount)}{' '}
+                    {role.memberCount === 1 ? 'membro' : 'membros'}
+                  </span>
                 </div>
+                <p
+                  className={`mt-1 text-sm font-semibold truncate ${
+                    isAssigned
+                      ? 'text-[#162D19]'
+                      : isLocked
+                        ? 'text-[#6B7A6D]'
+                        : 'text-[#142016] group-hover:text-[#244729]'
+                  }`}
+                >
+                  {role.name}
+                </p>
+              </div>
 
-                <div className="shrink-0 text-xs font-semibold">
-                  {isUpdatingThis ? (
-                    <Loader2
-                      className="h-4 w-4 animate-spin text-[#2563EB]"
-                      aria-label="Aplicando patente"
-                    />
-                  ) : isOnlyCurrent ? (
-                    <span className="inline-flex items-center gap-1 text-[#2563EB] whitespace-nowrap">
-                      <Check className="h-4 w-4" aria-hidden="true" />
-                      <span>Atual</span>
-                    </span>
-                  ) : isAssigned && !isLocked ? (
-                    <span className="text-[#2563EB] whitespace-nowrap">Deixar só esta</span>
-                  ) : !role.assignable ? (
-                    <Lock className="h-4 w-4 text-slate-400" aria-label="Patente fixa" />
-                  ) : (
-                    <span className="text-slate-400 group-hover:text-[#2563EB] transition-colors whitespace-nowrap">
-                      Aplicar
-                    </span>
-                  )}
-                </div>
-              </button>
-            );
-          })}
-        </div>
+              <div className="shrink-0 text-xs font-semibold">
+                {isUpdatingThis ? (
+                  <Loader2
+                    className="h-4 w-4 animate-spin text-[#B58F1F]"
+                    aria-label="Aplicando patente"
+                  />
+                ) : isOnlyCurrent ? (
+                  <span className="inline-flex items-center gap-1 text-[#244729] whitespace-nowrap">
+                    <Check className="h-4 w-4" aria-hidden="true" />
+                    <span>Atual</span>
+                  </span>
+                ) : isAssigned && !isLocked ? (
+                  <span className="text-[#244729] whitespace-nowrap">Deixar só esta</span>
+                ) : !role.assignable ? (
+                  <Lock className="h-4 w-4 text-[#7B8A7D]" aria-label="Patente fixa" />
+                ) : (
+                  <span className="text-[#6B7A6D] group-hover:text-[#244729] transition-colors whitespace-nowrap">
+                    Aplicar
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })}
       </div>
     </div>
   );

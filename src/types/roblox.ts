@@ -5,6 +5,8 @@ export interface RobloxSearchSuggestion {
   hasVerifiedBadge: boolean;
   headshotUrl: string | null;
   previousUsernames: string[];
+  roleName?: string;
+  roleRank?: number;
 }
 
 export interface RobloxAvatarAsset {

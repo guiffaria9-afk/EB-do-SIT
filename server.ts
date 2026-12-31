@@ -59,14 +59,10 @@ const searchCache = new TtlCache<RobloxSearchSuggestion[]>();
 const profileCache = new TtlCache<RobloxProfileData>();
 const featuredCache = new TtlCache<FeaturedCreator[]>();
 const targetGroupRolesCache = new TtlCache<TargetGroupRole[]>();
+const groupMembersCache = new TtlCache<RobloxSearchSuggestion[]>();
+const usernameToIdCache = new TtlCache<number>();
 
-const FEATURED_CREATOR_META: Array<{ id: number; fallbackName: string; tagline: string }> = [
-  { id: 1, fallbackName: 'Roblox', tagline: 'Conta oficial da plataforma' },
-  { id: 156, fallbackName: 'builderman', tagline: 'Cofundador do Roblox' },
-  { id: 261, fallbackName: 'Shedletsky', tagline: 'Criador clássico da comunidade' },
-  { id: 80254, fallbackName: 'stickmasterluke', tagline: 'Natural Disaster Survival' },
-  { id: 140258990, fallbackName: 'KreekCraft', tagline: 'Criador de conteúdo' },
-];
+const GROUP_OWNER_FALLBACK_IDS: number[] = [1863812353, 9426516874];
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9_]{3,20}$/;
 const NUMERIC_ID_PATTERN = /^\d{1,15}$/;
@@ -314,6 +310,228 @@ async function fetchTargetGroupRoles(): Promise<TargetGroupRole[]> {
   return roles;
 }
 
+function parseUserIdFromPath(userPath: string | undefined): number | null {
+  if (!userPath) return null;
+  const match = /^users\/(\d+)$/.exec(userPath.trim());
+  if (!match) return null;
+  const id = Number(match[1]);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+interface BatchUsersResponse {
+  data?: Array<{
+    id: number;
+    name: string;
+    displayName: string;
+    hasVerifiedBadge?: boolean;
+  }>;
+}
+
+async function fetchBatchUsersInfo(userIds: number[]): Promise<Map<number, { name: string; displayName: string; hasVerifiedBadge: boolean }>> {
+  const result = new Map<number, { name: string; displayName: string; hasVerifiedBadge: boolean }>();
+  const uniqueIds = Array.from(new Set(userIds.filter((id) => Number.isInteger(id) && id > 0)));
+  for (let i = 0; i < uniqueIds.length; i += 100) {
+    const chunk = uniqueIds.slice(i, i + 100);
+    const batch = await fetchJsonOrNull<BatchUsersResponse>('https://users.roblox.com/v1/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userIds: chunk, excludeBannedUsers: false }),
+    });
+    for (const user of batch?.data ?? []) {
+      result.set(user.id, {
+        name: user.name,
+        displayName: user.displayName || user.name,
+        hasVerifiedBadge: Boolean(user.hasVerifiedBadge),
+      });
+    }
+  }
+  return result;
+}
+
+async function fetchAllTargetGroupMembers(): Promise<RobloxSearchSuggestion[]> {
+  const cached = groupMembersCache.get('members');
+  if (cached) return cached;
+
+  const roles = await fetchTargetGroupRoles();
+  const rolesById = new Map<number, TargetGroupRole>();
+  for (const r of roles) rolesById.set(r.id, r);
+
+  const memberRoleMap = new Map<number, { roleName: string; roleRank: number }>();
+  const apiKey = getOpenCloudKey();
+
+  if (apiKey) {
+    let pageToken = '';
+    for (let page = 0; page < 5; page += 1) {
+      const url = new URL(`https://apis.roblox.com/cloud/v2/groups/${TARGET_GROUP_ID}/memberships`);
+      url.searchParams.set('maxPageSize', '100');
+      if (pageToken) url.searchParams.set('pageToken', pageToken);
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      try {
+        const res = await fetch(url.toString(), {
+          method: 'GET',
+          signal: controller.signal,
+          headers: {
+            'x-api-key': apiKey,
+            Accept: 'application/json',
+          },
+        });
+        if (!res.ok) break;
+        const data = (await res.json()) as {
+          groupMemberships?: Array<{
+            user?: string;
+            role?: string;
+            roles?: string[];
+          }>;
+          nextPageToken?: string;
+        };
+        for (const item of data.groupMemberships ?? []) {
+          const uid = parseUserIdFromPath(item.user);
+          if (!uid) continue;
+          const assignedIds = new Set<number>();
+          const primaryId = parseRoleIdFromPath(item.role);
+          if (primaryId) assignedIds.add(primaryId);
+          for (const rp of item.roles ?? []) {
+            const rid = parseRoleIdFromPath(rp);
+            if (rid) assignedIds.add(rid);
+          }
+          let bestRole: TargetGroupRole | null = null;
+          for (const rid of assignedIds) {
+            const meta = rolesById.get(rid);
+            if (!meta) continue;
+            if (!bestRole || meta.rank > bestRole.rank || (bestRole.isBase && !meta.isBase)) {
+              bestRole = meta;
+            }
+          }
+          memberRoleMap.set(uid, {
+            roleName: bestRole?.name ?? 'Membro',
+            roleRank: bestRole?.rank ?? 1,
+          });
+        }
+        if (!data.nextPageToken) break;
+        pageToken = data.nextPageToken;
+      } catch {
+        break;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  // Fallback when Open Cloud key isn't present in local preview: inspect known group accounts
+  if (memberRoleMap.size === 0) {
+    const groupDetail = await fetchJsonOrNull<{ owner?: { userId?: number } }>(
+      `https://groups.roblox.com/v1/groups/${TARGET_GROUP_ID}`,
+    );
+    const seedIds = new Set<number>(GROUP_OWNER_FALLBACK_IDS);
+    if (groupDetail?.owner?.userId) seedIds.add(groupDetail.owner.userId);
+    const checks = await Promise.all(
+      Array.from(seedIds).map(async (uid) => {
+        const gRes = await fetchJsonOrNull<GroupsRolesResponse>(
+          `https://groups.roblox.com/v1/users/${uid}/groups/roles`,
+        );
+        const entry = gRes?.data?.find((e) => e.group?.id === TARGET_GROUP_ID);
+        return entry ? { uid, roleName: entry.role?.name ?? 'Membro', roleRank: entry.role?.rank ?? 1 } : null;
+      }),
+    );
+    for (const row of checks) {
+      if (row) {
+        memberRoleMap.set(row.uid, { roleName: row.roleName, roleRank: row.roleRank });
+      }
+    }
+  }
+
+  const memberIds = Array.from(memberRoleMap.keys());
+  if (memberIds.length === 0) return [];
+
+  const [usersInfo, headshots] = await Promise.all([
+    fetchBatchUsersInfo(memberIds),
+    fetchUserHeadshots(memberIds.slice(0, 100), '150x150'),
+  ]);
+
+  const members: RobloxSearchSuggestion[] = memberIds
+    .map((id) => {
+      const info = usersInfo.get(id);
+      if (!info) return null;
+      const roleInfo = memberRoleMap.get(id);
+      usernameToIdCache.set(info.name.toLowerCase(), id, 5 * 60_000);
+      return {
+        id,
+        name: info.name,
+        displayName: info.displayName,
+        hasVerifiedBadge: info.hasVerifiedBadge,
+        headshotUrl: headshots.get(id) ?? null,
+        previousUsernames: [],
+        roleName: roleInfo?.roleName ?? 'Membro',
+        roleRank: roleInfo?.roleRank ?? 1,
+      };
+    })
+    .filter((m): m is NonNullable<typeof m> => m !== null)
+    .sort((a, b) => {
+      if ((b.roleRank ?? 0) !== (a.roleRank ?? 0)) {
+        return (b.roleRank ?? 0) - (a.roleRank ?? 0);
+      }
+      return a.name.localeCompare(b.name, 'pt-BR');
+    });
+
+  groupMembersCache.set('members', members, 90_000);
+  return members;
+}
+
+async function resolveExactMemberSuggestion(rawQuery: string): Promise<RobloxSearchSuggestion | null> {
+  const cleaned = rawQuery.trim().replace(/^@+/, '');
+  let uid: number | null = null;
+
+  if (NUMERIC_ID_PATTERN.test(cleaned)) {
+    const parsed = Number(cleaned);
+    uid = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  } else if (USERNAME_PATTERN.test(cleaned)) {
+    uid = usernameToIdCache.get(cleaned.toLowerCase());
+    if (!uid) {
+      const exact = await fetchJsonOrNull<{ data?: Array<{ id?: number }> }>(
+        'https://users.roblox.com/v1/usernames/users',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ usernames: [cleaned], excludeBannedUsers: false }),
+        },
+      );
+      const foundId = exact?.data?.[0]?.id;
+      if (typeof foundId === 'number' && foundId > 0) {
+        uid = foundId;
+        usernameToIdCache.set(cleaned.toLowerCase(), uid, 5 * 60_000);
+      }
+    }
+  }
+
+  if (!uid) return null;
+
+  const groupsRes = await fetchJsonOrNull<GroupsRolesResponse>(
+    `https://groups.roblox.com/v1/users/${uid}/groups/roles`,
+  );
+  const membership = groupsRes?.data?.find((e) => e.group?.id === TARGET_GROUP_ID);
+  if (!membership?.group) return null;
+
+  const [usersInfo, headshots] = await Promise.all([
+    fetchBatchUsersInfo([uid]),
+    fetchUserHeadshots([uid], '150x150'),
+  ]);
+  const info = usersInfo.get(uid);
+  if (!info) return null;
+
+  return {
+    id: uid,
+    name: info.name,
+    displayName: info.displayName,
+    hasVerifiedBadge: info.hasVerifiedBadge,
+    headshotUrl: headshots.get(uid) ?? null,
+    previousUsernames: [],
+    roleName: membership.role?.name ?? 'Membro',
+    roleRank: membership.role?.rank ?? 1,
+  };
+}
+
 interface UserGamesResponse {
   data?: Array<{
     id: number;
@@ -350,6 +568,22 @@ async function resolveUserId(rawQuery: string): Promise<number | null> {
     return Number.isSafeInteger(numId) && numId > 0 ? numId : null;
   }
 
+  const cachedId = usernameToIdCache.get(cleaned.toLowerCase());
+  if (cachedId) return cachedId;
+
+  // First check cached group members (zero extra Roblox API calls!)
+  const members = await fetchAllTargetGroupMembers();
+  const lower = cleaned.toLowerCase();
+  const matchedMember =
+    members.find((m) => m.name.toLowerCase() === lower) ??
+    members.find((m) => m.displayName.toLowerCase() === lower) ??
+    members.find((m) => m.name.toLowerCase().includes(lower) || m.displayName.toLowerCase().includes(lower));
+  if (matchedMember) {
+    usernameToIdCache.set(lower, matchedMember.id, 5 * 60_000);
+    return matchedMember.id;
+  }
+
+  // Exact lookup fallback via POST usernames (does NOT trigger users/search 429 rate limit)
   if (USERNAME_PATTERN.test(cleaned)) {
     const exact = await fetchJsonOrNull<{
       data?: Array<{ id?: number }>;
@@ -360,24 +594,8 @@ async function resolveUserId(rawQuery: string): Promise<number | null> {
     });
     const exactId = exact?.data?.[0]?.id;
     if (typeof exactId === 'number' && exactId > 0) {
+      usernameToIdCache.set(lower, exactId, 5 * 60_000);
       return exactId;
-    }
-  }
-
-  if (SEARCH_QUERY_PATTERN.test(cleaned)) {
-    const fallback = await fetchJsonOrNull<{
-      data?: Array<{ id?: number; name?: string; displayName?: string }>;
-    }>(
-      `https://users.roblox.com/v1/users/search?keyword=${encodeURIComponent(cleaned)}&limit=10`,
-    );
-    const items = fallback?.data ?? [];
-    const lower = cleaned.toLowerCase();
-    const matched =
-      items.find((item) => item.name?.toLowerCase() === lower) ??
-      items.find((item) => item.displayName?.toLowerCase() === lower) ??
-      items[0];
-    if (typeof matched?.id === 'number' && matched.id > 0) {
-      return matched.id;
     }
   }
 
@@ -632,35 +850,32 @@ app.get('/api/roblox/featured', async (_req: Request, res: Response) => {
   }
 
   try {
-    const ids = FEATURED_CREATOR_META.map((c) => c.id);
-    const [headshots, ...details] = await Promise.all([
-      fetchUserHeadshots(ids, '150x150'),
-      ...ids.map((id) => fetchJsonOrNull<RobloxUserDetail>(`https://users.roblox.com/v1/users/${id}`)),
-    ]);
+    const members = await fetchAllTargetGroupMembers();
+    const creators: FeaturedCreator[] = members.slice(0, 15).map((member) => ({
+      id: member.id,
+      name: member.name,
+      displayName: member.displayName,
+      hasVerifiedBadge: member.hasVerifiedBadge,
+      headshotUrl: member.headshotUrl,
+      tagline: member.roleName ?? `Rank ${member.roleRank ?? 1}`,
+    }));
 
-    const creators: FeaturedCreator[] = FEATURED_CREATOR_META.map((meta, idx) => {
-      const detail = details[idx];
-      return {
-        id: meta.id,
-        name: detail?.name ?? meta.fallbackName,
-        displayName: detail?.displayName ?? meta.fallbackName,
-        hasVerifiedBadge: Boolean(detail?.hasVerifiedBadge),
-        headshotUrl: headshots.get(meta.id) ?? null,
-        tagline: meta.tagline,
-      };
-    });
-
-    featuredCache.set('featured', creators, 5 * 60_000);
+    featuredCache.set('featured', creators, 60_000);
     res.json({ creators });
   } catch {
-    res.status(502).json({ error: 'Não foi possível carregar os perfis em destaque.' });
+    res.status(502).json({ error: 'Não foi possível carregar os integrantes do grupo.' });
   }
 });
 
 app.get('/api/roblox/search', async (req: Request, res: Response) => {
   const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim().replace(/^@+/, '') : '';
-  if (!rawQuery || rawQuery.length < 2) {
-    res.json({ results: [] });
+  if (!rawQuery) {
+    try {
+      const members = await fetchAllTargetGroupMembers();
+      res.json({ results: members.slice(0, 10) });
+    } catch {
+      res.json({ results: [] });
+    }
     return;
   }
 
@@ -677,41 +892,30 @@ app.get('/api/roblox/search', async (req: Request, res: Response) => {
   }
 
   try {
-    const searchUrl = `https://users.roblox.com/v1/users/search?keyword=${encodeURIComponent(rawQuery)}&limit=10`;
-    const searchData = await fetchJson<{
-      data?: Array<{
-        id: number;
-        name: string;
-        displayName: string;
-        hasVerifiedBadge?: boolean;
-        previousUsernames?: string[];
-      }>;
-    }>(searchUrl);
+    const members = await fetchAllTargetGroupMembers();
+    const filtered = members.filter(
+      (member) =>
+        member.name.toLowerCase().includes(cacheKey) ||
+        member.displayName.toLowerCase().includes(cacheKey) ||
+        (member.roleName ?? '').toLowerCase().includes(cacheKey) ||
+        String(member.id) === cacheKey,
+    );
 
-    const rawItems = (searchData.data ?? []).slice(0, 8);
-    const ids = rawItems.map((item) => item.id).filter((id) => Number.isInteger(id) && id > 0);
-    const headshots = await fetchUserHeadshots(ids, '150x150');
+    let results = filtered.slice(0, 10);
 
-    const results: RobloxSearchSuggestion[] = rawItems.map((item) => ({
-      id: item.id,
-      name: item.name,
-      displayName: item.displayName || item.name,
-      hasVerifiedBadge: Boolean(item.hasVerifiedBadge),
-      headshotUrl: headshots.get(item.id) ?? null,
-      previousUsernames: Array.isArray(item.previousUsernames) ? item.previousUsernames.slice(0, 3) : [],
-    }));
-
-    searchCache.set(cacheKey, results, 30_000);
-    res.json({ results });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : '';
-    if (message === 'HTTP_429') {
-      res.status(429).json({
-        error: 'Muitas buscas em sequência. Aguarde alguns segundos e tente novamente.',
-      });
-      return;
+    // If someone joined the group moments ago and isn't in the 90s cache yet, do one exact lookup
+    if (results.length === 0 && (USERNAME_PATTERN.test(rawQuery) || NUMERIC_ID_PATTERN.test(rawQuery))) {
+      const exactMember = await resolveExactMemberSuggestion(rawQuery);
+      if (exactMember) {
+        results = [exactMember];
+        groupMembersCache.delete('members');
+      }
     }
-    res.status(502).json({ error: 'Não foi possível buscar usuários no Roblox agora.' });
+
+    searchCache.set(cacheKey, results, 15_000);
+    res.json({ results });
+  } catch {
+    res.status(502).json({ error: 'Não foi possível consultar os integrantes do grupo agora.' });
   }
 });
 
@@ -725,13 +929,22 @@ app.get('/api/roblox/profile/:query', async (req: Request, res: Response) => {
   try {
     const userId = await resolveUserId(rawQuery);
     if (!userId) {
-      res.status(404).json({ error: `Nenhum perfil encontrado para "${rawQuery}".` });
+      res.status(404).json({
+        error: `"${rawQuery}" não faz parte do grupo Exército Brasileiro do SIT (${TARGET_GROUP_ID}).`,
+      });
       return;
     }
 
     const profile = await loadProfileById(userId);
     if (!profile) {
       res.status(404).json({ error: `Perfil não encontrado para "${rawQuery}".` });
+      return;
+    }
+
+    if (!profile.targetGroup) {
+      res.status(404).json({
+        error: `@${profile.name} não faz parte do grupo Exército Brasileiro do SIT (${TARGET_GROUP_ID}).`,
+      });
       return;
     }
 
@@ -765,6 +978,12 @@ app.get('/api/roblox/profile-by-id/:id', async (req: Request, res: Response) => 
     const profile = await loadProfileById(userId);
     if (!profile) {
       res.status(404).json({ error: 'Perfil não encontrado para este ID.' });
+      return;
+    }
+    if (!profile.targetGroup) {
+      res.status(404).json({
+        error: `@${profile.name} não faz parte do grupo Exército Brasileiro do SIT (${TARGET_GROUP_ID}).`,
+      });
       return;
     }
     res.json({ profile });
@@ -1001,6 +1220,8 @@ app.post(`/api/roblox/group/${TARGET_GROUP_ID}/set-rank`, async (req: Request, r
 
     profileCache.delete(`id:${rawUserId}`);
     targetGroupRolesCache.delete('roles');
+    groupMembersCache.delete('members');
+    featuredCache.delete('featured');
 
     res.json({
       success: true,

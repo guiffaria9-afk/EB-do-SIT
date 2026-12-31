@@ -22,6 +22,7 @@ export function SearchBar({
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [hasFetchedOnce, setHasFetchedOnce] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const requestIdRef = useRef(0);
@@ -42,15 +43,12 @@ export function SearchBar({
   }, []);
 
   useEffect(() => {
-    const trimmed = value.trim().replace(/^@+/, '');
-    if (trimmed.length < 2 || /^\d+$/.test(trimmed)) {
-      setSuggestions([]);
-      setIsSearching(false);
-      setSearchError(null);
-      return;
-    }
+    if (!isOpen && value.trim().length === 0) return;
 
+    const trimmed = value.trim().replace(/^@+/, '');
     const currentRequest = ++requestIdRef.current;
+    const delay = trimmed.length === 0 ? 0 : 200;
+
     const timer = window.setTimeout(async () => {
       setIsSearching(true);
       setSearchError(null);
@@ -63,10 +61,11 @@ export function SearchBar({
         if (currentRequest !== requestIdRef.current) return;
         if (!res.ok) {
           setSuggestions([]);
-          setSearchError(data.error ?? 'Erro ao buscar sugestões.');
+          setSearchError(data.error ?? 'Erro ao buscar integrantes do grupo.');
           return;
         }
         setSuggestions(data.results ?? []);
+        setHasFetchedOnce(true);
         setActiveIndex(-1);
       } catch {
         if (currentRequest !== requestIdRef.current) return;
@@ -76,18 +75,19 @@ export function SearchBar({
           setIsSearching(false);
         }
       }
-    }, 260);
+    }, delay);
 
     return () => {
       window.clearTimeout(timer);
     };
-  }, [value]);
+  }, [value, isOpen]);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
     const cleaned = value.trim().replace(/^@+/, '');
     if (!cleaned) {
       inputRef.current?.focus();
+      setIsOpen(true);
       return;
     }
 
@@ -133,20 +133,21 @@ export function SearchBar({
     onSelectUser(suggestion.name, suggestion.id);
   }
 
+  const trimmedValue = value.trim().replace(/^@+/, '');
+  const showEmptyNotice =
+    !isSearching && !searchError && hasFetchedOnce && suggestions.length === 0 && trimmedValue.length > 0;
   const showDropdown =
-    isOpen &&
-    value.trim().replace(/^@+/, '').length >= 2 &&
-    (isSearching || suggestions.length > 0 || Boolean(searchError));
+    isOpen && (isSearching || suggestions.length > 0 || Boolean(searchError) || showEmptyNotice);
 
   return (
     <div ref={containerRef} className="relative w-full max-w-2xl mx-auto">
       <form
         onSubmit={handleSubmit}
         role="search"
-        className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-2 rounded-2xl bg-white border border-slate-300/90 focus-within:border-[#2563EB] focus-within:ring-4 focus-within:ring-[#2563EB]/12 transition-all shadow-[0_8px_30px_rgba(15,23,42,0.06)]"
+        className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-2 rounded-2xl bg-white border border-[#C9A227]/40 focus-within:border-[#C9A227] focus-within:ring-4 focus-within:ring-[#C9A227]/20 transition-all shadow-[0_14px_40px_rgba(0,0,0,0.28)]"
       >
         <div className="flex items-center flex-1 min-w-0 pl-3 pr-1">
-          <Search className="h-5 w-5 text-slate-400 shrink-0 mr-3" aria-hidden="true" />
+          <Search className="h-5 w-5 text-[#49614C] shrink-0 mr-3" aria-hidden="true" />
           <input
             ref={inputRef}
             type="text"
@@ -157,25 +158,24 @@ export function SearchBar({
               setIsOpen(true);
             }}
             onKeyDown={handleKeyDown}
-            placeholder="Digite o nick ou ID do Roblox (ex: Builderman)"
-            aria-label="Pesquisar nick ou ID de usuário do Roblox"
+            placeholder="Digite o nick de um integrante do grupo..."
+            aria-label="Pesquisar integrante do grupo Exército Brasileiro do SIT"
             aria-autocomplete="list"
             aria-expanded={showDropdown}
             autoComplete="off"
             spellCheck={false}
-            className="w-full py-2.5 text-[15px] text-slate-900 placeholder:text-slate-400 bg-transparent focus:outline-none min-w-0"
+            className="w-full py-2.5 text-[15px] text-[#142016] placeholder:text-[#6E7D70] bg-transparent focus:outline-none min-w-0"
           />
           {value && (
             <button
               type="button"
               onClick={() => {
                 setValue('');
-                setSuggestions([]);
                 setSearchError(null);
                 inputRef.current?.focus();
               }}
               aria-label="Limpar pesquisa"
-              className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+              className="p-2 rounded-lg text-slate-400 hover:text-[#142016] hover:bg-[#F2F4EF] transition-colors cursor-pointer shrink-0"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -185,7 +185,7 @@ export function SearchBar({
         <button
           type="submit"
           disabled={isLoadingProfile}
-          className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[#2563EB] text-white text-sm font-semibold hover:bg-[#1D4ED8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2 disabled:opacity-65 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
+          className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[#244729] text-white text-sm font-semibold hover:bg-[#1B371F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A227] focus-visible:ring-offset-2 disabled:opacity-65 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
         >
           {isLoadingProfile ? (
             <>
@@ -201,13 +201,13 @@ export function SearchBar({
       {showDropdown && (
         <div
           role="listbox"
-          aria-label="Sugestões de perfis do Roblox"
-          className="absolute left-0 right-0 top-[calc(100%+8px)] z-30 rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-[0_18px_40px_rgba(15,23,42,0.12)]"
+          aria-label="Integrantes do grupo Exército Brasileiro do SIT"
+          className="absolute left-0 right-0 top-[calc(100%+8px)] z-30 rounded-2xl border border-[#D5DBC9] bg-white overflow-hidden shadow-[0_20px_48px_rgba(15,26,17,0.22)] text-left"
         >
           {isSearching && suggestions.length === 0 && (
-            <div className="flex items-center gap-3 px-4 py-4 text-sm text-slate-500">
-              <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" aria-hidden="true" />
-              <span>Procurando usuários no Roblox...</span>
+            <div className="flex items-center gap-3 px-4 py-4 text-sm text-[#4A5A4C]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#244729]" aria-hidden="true" />
+              <span>Consultando integrantes do grupo...</span>
             </div>
           )}
 
@@ -215,8 +215,15 @@ export function SearchBar({
             <div className="px-4 py-3 text-sm text-red-700">{searchError}</div>
           )}
 
+          {showEmptyNotice && (
+            <div className="px-4 py-4 text-sm text-[#4A5A4C]">
+              Nenhum integrante chamado <strong className="text-[#142016]">"{trimmedValue}"</strong>{' '}
+              encontrado no grupo 473036262.
+            </div>
+          )}
+
           {suggestions.length > 0 && (
-            <ul className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto">
+            <ul className="divide-y divide-[#ECEFE8] max-h-[340px] overflow-y-auto">
               {suggestions.map((suggestion, index) => {
                 const isActive = index === activeIndex;
                 return (
@@ -228,40 +235,40 @@ export function SearchBar({
                       onMouseEnter={() => setActiveIndex(index)}
                       onClick={() => handleSuggestionClick(suggestion)}
                       className={`w-full flex items-center gap-3.5 px-4 py-3 text-left transition-colors cursor-pointer ${
-                        isActive ? 'bg-[#EFF6FF]' : 'hover:bg-slate-50'
+                        isActive ? 'bg-[#EEF3EA]' : 'hover:bg-[#F6F8F4]'
                       }`}
                     >
                       <SafeImage
                         src={suggestion.headshotUrl}
                         alt={`Avatar de ${suggestion.displayName}`}
                         fallbackText={suggestion.displayName}
-                        className="h-10 w-10 rounded-full object-cover bg-slate-100 shrink-0"
+                        className="h-10 w-10 rounded-full object-cover bg-[#ECEFE8] shrink-0"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="font-semibold text-sm text-slate-900 truncate">
+                          <span className="font-semibold text-sm text-[#142016] truncate">
                             {suggestion.displayName}
                           </span>
                           {suggestion.hasVerifiedBadge && (
                             <BadgeCheck
-                              className="h-4 w-4 text-[#2563EB] shrink-0"
+                              className="h-4 w-4 text-[#244729] shrink-0"
                               aria-label="Conta verificada"
                             />
                           )}
                         </div>
-                        <div className="flex items-center gap-1.5 text-xs text-slate-500 truncate">
+                        <div className="flex items-center gap-1.5 text-xs text-[#5B6B5D] truncate">
                           <span>@{suggestion.name}</span>
-                          {suggestion.previousUsernames.length > 0 && (
+                          {suggestion.roleName && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="truncate">
-                                Antes: {suggestion.previousUsernames[0]}
+                              <span className="font-medium text-[#244729] truncate">
+                                {suggestion.roleName}
                               </span>
                             </>
                           )}
                         </div>
                       </div>
-                      <span className="font-mono tabular-nums text-xs text-slate-400 shrink-0">
+                      <span className="font-mono tabular-nums text-xs text-[#7B8A7D] shrink-0">
                         ID {suggestion.id}
                       </span>
                     </button>
