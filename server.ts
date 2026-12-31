@@ -1,7 +1,27 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express, { type Request, type Response } from 'express';
+import cookieParser from 'cookie-parser';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  OAUTH_SESSION_COOKIE_BASE,
+  OAUTH_STATE_COOKIE_BASE,
+  SESSION_COOKIE_NAME,
+  STATE_COOKIE_NAME,
+  consumeOAuthState,
+  createOAuthState,
+  deleteOAuthSession,
+  getOAuthSession,
+  getRedirectUri,
+  getRobloxClientId,
+  getRobloxClientSecret,
+  isAllowedRequestOrigin,
+  isRobloxOAuthConfigured,
+  renderOAuthCallbackHtml,
+  saveOAuthSession,
+  type RobloxAuthUser,
+} from './server/oauthHelpers.ts';
 import type {
   FeaturedCreator,
   RobloxAvatarAsset,
@@ -832,14 +852,257 @@ async function loadProfileById(userId: number): Promise<RobloxProfileData | null
   return profile;
 }
 
+const ROBLOX_OAUTH_AUTHORIZE_URL = 'https://apis.roblox.com/oauth/v1/authorize';
+const ROBLOX_OAUTH_TOKEN_URL = 'https://apis.roblox.com/oauth/v1/token';
+const ROBLOX_OAUTH_USERINFO_URL = 'https://apis.roblox.com/oauth/v1/userinfo';
+const ROBLOX_OAUTH_REVOKE_URL = 'https://apis.roblox.com/oauth/v1/token/revoke';
+const ROBLOX_OAUTH_SCOPE = 'openid profile';
+
+function isSafeRobloxProfileUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.hostname !== 'www.roblox.com' && parsed.hostname !== 'roblox.com') {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '16kb' }));
+app.use(cookieParser());
 
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
+});
+
+app.get('/api/auth/url', (_req: Request, res: Response) => {
+  const clientId = getRobloxClientId();
+  const clientSecret = getRobloxClientSecret();
+  if (!clientId || !clientSecret) {
+    res.status(503).json({
+      configured: false,
+      error:
+        'Configure ROBLOX_CLIENT_ID e ROBLOX_CLIENT_SECRET nos Secrets do servidor para ativar o login com Roblox.',
+    });
+    return;
+  }
+
+  const { state, nonce, codeChallenge } = createOAuthState();
+  res.cookie(STATE_COOKIE_NAME, nonce, {
+    ...OAUTH_STATE_COOKIE_BASE,
+    maxAge: 10 * 60 * 1000,
+  });
+
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: getRedirectUri('/auth/callback'),
+    response_type: 'code',
+    scope: ROBLOX_OAUTH_SCOPE,
+    state,
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256',
+  });
+
+  res.json({ url: `${ROBLOX_OAUTH_AUTHORIZE_URL}?${params.toString()}` });
+});
+
+app.get(['/auth/callback', '/auth/callback/'], async (req: Request, res: Response) => {
+  const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+  const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+  const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+  const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+
+  res.clearCookie(STATE_COOKIE_NAME, OAUTH_STATE_COOKIE_BASE);
+
+  if (error) {
+    res
+      .status(400)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, 'Login cancelado ou recusado no Roblox.'));
+    return;
+  }
+
+  const stateResult = consumeOAuthState(state, stateNonce);
+  if (!code || !stateResult.valid) {
+    res
+      .status(400)
+      .type('html')
+      .send(
+        renderOAuthCallbackHtml(
+          false,
+          'Sessão de login expirada ou inválida. Tente entrar novamente.',
+        ),
+      );
+    return;
+  }
+
+  const clientId = getRobloxClientId();
+  const clientSecret = getRobloxClientSecret();
+  if (!clientId || !clientSecret) {
+    res
+      .status(500)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, 'Credenciais OAuth do Roblox não configuradas.'));
+    return;
+  }
+
+  try {
+    const tokenController = new AbortController();
+    const tokenTimer = setTimeout(() => tokenController.abort(), REQUEST_TIMEOUT_MS);
+    let tokenResp: globalThis.Response;
+    try {
+      tokenResp = await fetch(ROBLOX_OAUTH_TOKEN_URL, {
+        method: 'POST',
+        signal: tokenController.signal,
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: clientId,
+          client_secret: clientSecret,
+          code,
+          redirect_uri: getRedirectUri('/auth/callback'),
+          code_verifier: stateResult.codeVerifier,
+        }),
+      });
+    } finally {
+      clearTimeout(tokenTimer);
+    }
+
+    const tokenData = (await tokenResp.json().catch(() => null)) as {
+      access_token?: string;
+      refresh_token?: string;
+      error?: string;
+      error_description?: string;
+    } | null;
+
+    if (!tokenResp.ok || !tokenData?.access_token) {
+      throw new Error(tokenData?.error_description || tokenData?.error || 'Token exchange failed');
+    }
+
+    const infoController = new AbortController();
+    const infoTimer = setTimeout(() => infoController.abort(), REQUEST_TIMEOUT_MS);
+    let userInfoResp: globalThis.Response;
+    try {
+      userInfoResp = await fetch(ROBLOX_OAUTH_USERINFO_URL, {
+        method: 'GET',
+        signal: infoController.signal,
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${tokenData.access_token}`,
+        },
+      });
+    } finally {
+      clearTimeout(infoTimer);
+    }
+
+    const userInfo = (await userInfoResp.json().catch(() => null)) as {
+      sub?: string;
+      preferred_username?: string;
+      name?: string;
+      nickname?: string;
+      picture?: string;
+      profile?: string;
+    } | null;
+
+    const userId = Number(userInfo?.sub);
+    if (!userInfoResp.ok || !Number.isSafeInteger(userId) || userId <= 0) {
+      throw new Error('UserInfo lookup failed');
+    }
+
+    const username =
+      (typeof userInfo?.preferred_username === 'string' && userInfo.preferred_username.trim()) ||
+      (typeof userInfo?.name === 'string' && userInfo.name.trim()) ||
+      `user_${userId}`;
+    const displayName =
+      (typeof userInfo?.nickname === 'string' && userInfo.nickname.trim()) ||
+      (typeof userInfo?.name === 'string' && userInfo.name.trim()) ||
+      username;
+
+    let avatarUrl = isSafeImageUrl(userInfo?.picture);
+    if (!avatarUrl) {
+      const headshots = await fetchUserHeadshots([userId], '150x150').catch(() => new Map<number, string>());
+      avatarUrl = headshots.get(userId) ?? null;
+    }
+
+    const authUser: RobloxAuthUser = {
+      id: userId,
+      username,
+      displayName,
+      avatarUrl,
+      profileUrl: isSafeRobloxProfileUrl(userInfo?.profile) ?? `https://www.roblox.com/users/${userId}/profile`,
+    };
+
+    const sessionId = crypto.randomBytes(32).toString('hex');
+    saveOAuthSession(sessionId, tokenData.access_token, tokenData.refresh_token ?? null, authUser);
+
+    res.cookie(SESSION_COOKIE_NAME, sessionId, {
+      ...OAUTH_SESSION_COOKIE_BASE,
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
+    res.type('html').send(renderOAuthCallbackHtml(true));
+  } catch (err) {
+    console.error('Roblox OAuth callback error:', err);
+    res
+      .status(500)
+      .type('html')
+      .send(renderOAuthCallbackHtml(false, 'Erro ao validar o login no Roblox. Tente novamente.'));
+  }
+});
+
+app.get('/api/auth/status', (req: Request, res: Response) => {
+  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  const session = getOAuthSession(sid);
+  res.json({
+    configured: isRobloxOAuthConfigured(),
+    connected: Boolean(session),
+    user: session?.user ?? null,
+  });
+});
+
+app.post('/api/auth/logout', async (req: Request, res: Response) => {
+  if (!isAllowedRequestOrigin(req.headers.origin)) {
+    res.status(403).json({ error: 'Origem da requisição não permitida.' });
+    return;
+  }
+
+  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  const removed = deleteOAuthSession(sid);
+  res.clearCookie(SESSION_COOKIE_NAME, OAUTH_SESSION_COOKIE_BASE);
+
+  if (removed?.accessToken && isRobloxOAuthConfigured()) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      await fetch(ROBLOX_OAUTH_REVOKE_URL, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          token: removed.accessToken,
+          client_id: getRobloxClientId(),
+          client_secret: getRobloxClientSecret(),
+        }),
+      });
+    } catch {
+      // Best-effort token revocation on logout
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  res.json({ ok: true });
 });
 
 app.get('/api/roblox/featured', async (_req: Request, res: Response) => {
@@ -1007,17 +1270,31 @@ app.get(`/api/roblox/group/${TARGET_GROUP_ID}/roles`, async (_req: Request, res:
 
 app.post(`/api/roblox/group/${TARGET_GROUP_ID}/set-rank`, async (req: Request, res: Response) => {
   const originHeader = req.get('origin');
-  const expectedHost = req.get('x-forwarded-host') ?? req.get('host');
-  if (originHeader && expectedHost) {
-    try {
-      const originHost = new URL(originHeader).host;
-      if (originHost !== expectedHost) {
-        res.status(403).json({ error: 'Origem da requisição não permitida.' });
+  if (isRobloxOAuthConfigured()) {
+    if (!isAllowedRequestOrigin(originHeader)) {
+      res.status(403).json({ error: 'Origem da requisição não permitida.' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    if (!getOAuthSession(sid)) {
+      res.status(401).json({
+        error: 'Entre com sua conta do Roblox na aba inicial antes de alterar patentes.',
+      });
+      return;
+    }
+  } else {
+    const expectedHost = req.get('x-forwarded-host') ?? req.get('host');
+    if (originHeader && expectedHost) {
+      try {
+        const originHost = new URL(originHeader).host;
+        if (originHost !== expectedHost) {
+          res.status(403).json({ error: 'Origem da requisição não permitida.' });
+          return;
+        }
+      } catch {
+        res.status(403).json({ error: 'Origem da requisição inválida.' });
         return;
       }
-    } catch {
-      res.status(403).json({ error: 'Origem da requisição inválida.' });
-      return;
     }
   }
 

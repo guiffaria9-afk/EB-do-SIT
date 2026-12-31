@@ -57,6 +57,7 @@ export function GroupRanksPanel({
     try {
       const res = await fetch(`/api/roblox/group/${targetGroup.groupId}/set-rank`, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           userId,
