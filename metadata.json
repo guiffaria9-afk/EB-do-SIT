@@ -1,0 +1,6 @@
+{
+  "name": "BloxBusca",
+  "description": "Pesquise qualquer nick do Roblox e visualize o perfil completo com avatar, estatísticas, itens equipados, experiências e grupos em tempo real.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
