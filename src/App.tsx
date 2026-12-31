@@ -65,7 +65,7 @@ export default function App() {
         setProfile(null);
         setErrorMessage(
           data.error ??
-            `"${cleaned}" não faz parte do grupo Exército Brasileiro do SIT (473036262).`,
+            `"${cleaned}" não faz parte do grupo Exército Brasileiro do SIT (395546669).`,
         );
         return;
       }
@@ -218,7 +218,7 @@ export default function App() {
             </div>
 
             <p className="mt-5 text-xs sm:text-sm text-[#B8C5B4]">
-              Grupo oficial <span className="font-mono tabular-nums text-[#E8CC6C]">473036262</span>
+              Grupo oficial <span className="font-mono tabular-nums text-[#E8CC6C]">395546669</span>
               <span className="mx-2.5 text-[#C9A227]/50" aria-hidden="true">
                 ·
               </span>
@@ -345,7 +345,7 @@ export default function App() {
 
       <footer className="bg-[#162318] border-t border-[#C9A227]/30 text-[#C2CEBE]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs">
-          <span>Exército Brasileiro do SIT · Grupo oficial 473036262</span>
+          <span>Exército Brasileiro do SIT · Grupo oficial 395546669</span>
           <span>Integrado ao Roblox</span>
         </div>
       </footer>

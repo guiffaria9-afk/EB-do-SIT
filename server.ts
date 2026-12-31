@@ -19,7 +19,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const REQUEST_TIMEOUT_MS = 8000;
 const MAX_CACHE_ENTRIES = 250;
-const TARGET_GROUP_ID = 473036262;
+const TARGET_GROUP_ID = 395546669;
 const MEMBERSHIP_PATH_PATTERN = new RegExp(`^groups/${TARGET_GROUP_ID}/memberships/[a-zA-Z0-9_-]+$`);
 
 interface CacheEntry<T> {
@@ -62,7 +62,7 @@ const targetGroupRolesCache = new TtlCache<TargetGroupRole[]>();
 const groupMembersCache = new TtlCache<RobloxSearchSuggestion[]>();
 const usernameToIdCache = new TtlCache<number>();
 
-const GROUP_OWNER_FALLBACK_IDS: number[] = [1863812353, 9426516874];
+const GROUP_OWNER_FALLBACK_IDS: number[] = [3633828826];
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9_]{3,20}$/;
 const NUMERIC_ID_PATTERN = /^\d{1,15}$/;
@@ -1089,7 +1089,7 @@ app.post(`/api/roblox/group/${TARGET_GROUP_ID}/set-rank`, async (req: Request, r
       (entry) => entry.group?.id === TARGET_GROUP_ID,
     );
     if (!membershipEntry?.group) {
-      res.status(404).json({ error: 'Este jogador não está no grupo 473036262.' });
+      res.status(404).json({ error: `Este jogador não está no grupo ${TARGET_GROUP_ID}.` });
       return;
     }
     if (membershipEntry.group.owner?.userId === rawUserId) {

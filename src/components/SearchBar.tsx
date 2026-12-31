@@ -218,7 +218,7 @@ export function SearchBar({
           {showEmptyNotice && (
             <div className="px-4 py-4 text-sm text-[#4A5A4C]">
               Nenhum integrante chamado <strong className="text-[#142016]">"{trimmedValue}"</strong>{' '}
-              encontrado no grupo 473036262.
+              encontrado no grupo 395546669.
             </div>
           )}
 
