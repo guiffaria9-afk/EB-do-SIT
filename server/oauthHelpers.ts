@@ -11,6 +11,8 @@ export interface RobloxAuthUser {
   displayName: string;
   avatarUrl: string | null;
   profileUrl: string | null;
+  groupRoleName?: string | null;
+  groupRoleRank?: number | null;
 }
 
 interface PendingStateEntry {

@@ -1,46 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  AlertCircle,
-  ArrowRight,
-  Check,
-  Copy,
-  ExternalLink,
-  Info,
-  Loader2,
-  LogIn,
-  LogOut,
-  Shield,
-} from 'lucide-react';
-import type { RobloxAuthUser } from '../types/auth';
-import { SafeImage } from './SafeImage';
+import { AlertCircle, Check, Copy, Loader2, LogIn, Shield } from 'lucide-react';
 
 const EB_CREST_URL = '/assets/eb_brasao_oficial.png';
 
 interface RobloxLoginViewProps {
-  configured: boolean;
-  connected: boolean;
-  user: RobloxAuthUser | null;
-  isCheckingStatus: boolean;
-  onAuthChanged: () => Promise<void>;
-  onGoToRanks: () => void;
+  oauthConfigured: boolean;
+  onLoginSuccess: () => Promise<void>;
 }
 
 function isTrustedOAuthOrigin(origin: string): boolean {
   return origin === window.location.origin;
 }
 
-export function RobloxLoginView({
-  configured,
-  connected,
-  user,
-  isCheckingStatus,
-  onAuthChanged,
-  onGoToRanks,
-}: RobloxLoginViewProps) {
-  const [connecting, setConnecting] = useState(false);
-  const [loggingOut, setLoggingOut] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+export function RobloxLoginView({ oauthConfigured, onLoginSuccess }: RobloxLoginViewProps) {
+  const [connectingOAuth, setConnectingOAuth] = useState(false);
+  const [showOAuthHelp, setShowOAuthHelp] = useState(false);
   const [copiedCallback, setCopiedCallback] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [crestFailed, setCrestFailed] = useState(false);
 
   const popupRef = useRef<Window | null>(null);
@@ -64,15 +40,13 @@ export function RobloxLoginView({
       if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
         stopPolling();
         popupRef.current = null;
-        setConnecting(false);
+        setConnectingOAuth(false);
         setError(null);
-        void onAuthChanged().then(() => {
-          onGoToRanks();
-        });
+        void onLoginSuccess();
       } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
         stopPolling();
         popupRef.current = null;
-        setConnecting(false);
+        setConnectingOAuth(false);
         setError(
           typeof event.data?.error === 'string' && event.data.error.trim()
             ? event.data.error
@@ -86,30 +60,42 @@ export function RobloxLoginView({
       window.removeEventListener('message', handleMessage);
       stopPolling();
     };
-  }, [onAuthChanged, onGoToRanks]);
+  }, [onLoginSuccess]);
 
-  async function handleConnect() {
+  async function handleRobloxOAuth() {
     setError(null);
-    setConnecting(true);
+
+    if (!oauthConfigured) {
+      setShowOAuthHelp(true);
+      setError('O login oficial do Roblox ainda não está configurado neste servidor.');
+      return;
+    }
+
+    setConnectingOAuth(true);
+    setShowOAuthHelp(false);
 
     try {
       const response = await fetch('/api/auth/url', { credentials: 'include' });
-      const data = (await response.json()) as { url?: string; error?: string };
+      const data = (await response.json().catch(() => ({}))) as {
+        url?: string;
+        configured?: boolean;
+        error?: string;
+      };
 
       if (!response.ok || !data.url) {
-        setConnecting(false);
+        setConnectingOAuth(false);
+        if (data.configured === false) setShowOAuthHelp(true);
         setError(
-          data.error ??
-            'O login com o Roblox ainda não está configurado neste servidor.',
+          data.error ?? 'O login oficial do Roblox ainda não está configurado neste servidor.',
         );
         return;
       }
 
       const popup = window.open(data.url, 'roblox_oauth_popup', 'width=560,height=720');
       if (!popup) {
-        setConnecting(false);
+        setConnectingOAuth(false);
         setError(
-          'O navegador bloqueou a janela de login. Libere os pop-ups deste site e tente novamente.',
+          'O navegador bloqueou a janela do Roblox. Libere os pop-ups deste site e tente novamente.',
         );
         return;
       }
@@ -120,15 +106,14 @@ export function RobloxLoginView({
         if (!popup.closed) return;
         stopPolling();
         popupRef.current = null;
-        setConnecting(false);
+        setConnectingOAuth(false);
 
         try {
           const statusRes = await fetch('/api/auth/status', { credentials: 'include' });
           if (statusRes.ok) {
             const status = (await statusRes.json()) as { connected?: boolean };
             if (status.connected) {
-              await onAuthChanged();
-              onGoToRanks();
+              await onLoginSuccess();
             }
           }
         } catch {
@@ -136,28 +121,8 @@ export function RobloxLoginView({
         }
       }, 500);
     } catch {
-      setConnecting(false);
+      setConnectingOAuth(false);
       setError('Erro ao iniciar o login com o Roblox. Tente novamente.');
-    }
-  }
-
-  async function handleLogout() {
-    setError(null);
-    setLoggingOut(true);
-    try {
-      const res = await fetch('/api/auth/logout', {
-        method: 'POST',
-        credentials: 'include',
-      });
-      if (!res.ok) {
-        setError('Não foi possível encerrar a sessão agora.');
-        return;
-      }
-      await onAuthChanged();
-    } catch {
-      setError('Erro de conexão ao sair da conta.');
-    } finally {
-      setLoggingOut(false);
     }
   }
 
@@ -172,170 +137,105 @@ export function RobloxLoginView({
   }
 
   return (
-    <section className="eb-hero-surface flex-1 flex items-center justify-center px-4 sm:px-6 py-12 sm:py-16">
-      <div className="w-full max-w-lg rounded-2xl border border-[#C9A227]/35 bg-[#121D14]/90 backdrop-blur-sm p-7 sm:p-9 shadow-[0_24px_60px_rgba(0,0,0,0.45)] text-center">
-        <div className="flex justify-center mb-5">
+    <section className="relative min-h-screen flex flex-col items-center justify-center px-4 sm:px-6 py-12 overflow-hidden bg-[#0A120B]">
+      {/* Exact reference background image */}
+      <img
+        src="/assets/aistudio/Tela_inicial_do_Ex_rcito_Brasileiro_9ed8b09a.png"
+        alt=""
+        aria-hidden="true"
+        className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-center"
+      />
+
+      {/* Seamless dark olive blur scrim strictly over the center emblem/title/button area so live elements stay crisp with no ghosting */}
+      <div
+        aria-hidden="true"
+        className="eb-login-scrim pointer-events-none absolute left-1/2 top-[49%] -translate-x-1/2 -translate-y-1/2 backdrop-blur-xl"
+      />
+
+      {/* Subtle overall atmospheric vignette for crisp contrast on small screens */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_35%,rgba(5,10,6,0.38)_100%)]"
+      />
+
+      <div className="relative z-10 w-full max-w-sm flex flex-col items-center text-center">
+        <div className="mb-3.5 sm:mb-4">
           {!crestFailed ? (
             <img
               src={EB_CREST_URL}
               alt="Brasão do Exército Brasileiro"
               onError={() => setCrestFailed(true)}
-              className="h-24 sm:h-28 w-auto object-contain mx-auto drop-shadow-[0_10px_22px_rgba(0,0,0,0.55)]"
+              className="h-24 sm:h-28 w-auto object-contain mx-auto drop-shadow-[0_10px_24px_rgba(0,0,0,0.7)]"
             />
           ) : (
             <div
-              className="h-20 w-20 rounded-full bg-[#1F3322] ring-2 ring-[#C9A227]/50 flex items-center justify-center"
+              className="h-24 w-24 rounded-full bg-[#1F3322] ring-2 ring-[#C9A227]/50 flex items-center justify-center mx-auto"
               role="img"
               aria-label="Brasão do Exército Brasileiro"
             >
-              <Shield className="h-10 w-10 text-[#C9A227]" aria-hidden="true" />
+              <Shield className="h-12 w-12 text-[#C9A227]" aria-hidden="true" />
             </div>
           )}
         </div>
 
-        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white leading-tight [text-wrap:balance]">
-          Exército Brasileiro do SIT
+        <h1 className="font-display text-3xl sm:text-[2.45rem] font-extrabold tracking-[0.14em] text-white uppercase drop-shadow-[0_4px_18px_rgba(0,0,0,0.75)]">
+          EB DO SIT
         </h1>
-        <div className="eb-gold-rule h-[2px] w-24 mx-auto mt-4 opacity-80" aria-hidden="true" />
+        <div className="eb-gold-rule h-[2px] w-28 sm:w-32 mx-auto mt-2.5 opacity-95" aria-hidden="true" />
 
-        {isCheckingStatus ? (
-          <div className="mt-8 flex flex-col items-center gap-3 text-[#C2CEBE] text-sm">
-            <Loader2 className="h-5 w-5 animate-spin text-[#C9A227]" aria-hidden="true" />
-            <span>Verificando sessão...</span>
+        <button
+          type="button"
+          onClick={handleRobloxOAuth}
+          disabled={connectingOAuth}
+          className="mt-7 w-full max-w-[300px] inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-lg bg-[#E3B92A] text-[#111A12] text-[15px] font-bold hover:bg-[#EEC63A] hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#E3B92A]/45 disabled:opacity-65 disabled:hover:translate-y-0 disabled:cursor-not-allowed transition-all cursor-pointer shadow-[0_12px_30px_rgba(0,0,0,0.55)] min-h-[52px]"
+        >
+          {connectingOAuth ? (
+            <>
+              <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+              <span>Conectando ao Roblox...</span>
+            </>
+          ) : (
+            <>
+              <LogIn className="h-[18px] w-[18px]" aria-hidden="true" />
+              <span>Continuar com Roblox</span>
+            </>
+          )}
+        </button>
+
+        {error && (
+          <div
+            role="alert"
+            className="mt-4 w-full max-w-[320px] flex items-start gap-2.5 rounded-xl border border-red-400/45 bg-red-950/80 backdrop-blur-sm p-3 text-left text-xs sm:text-sm text-red-100 shadow-lg"
+          >
+            <AlertCircle className="h-4 w-4 text-red-300 shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="leading-relaxed">{error}</p>
           </div>
-        ) : connected && user ? (
-          <div className="mt-7 space-y-6">
-            <div className="rounded-xl border border-[#C9A227]/30 bg-[#1A2B1D] p-4 flex items-center gap-4 text-left">
-              <SafeImage
-                src={user.avatarUrl}
-                alt={`Avatar de ${user.displayName}`}
-                fallbackText={user.displayName}
-                className="h-14 w-14 rounded-full object-cover bg-[#243A28] ring-2 ring-[#C9A227]/50 shrink-0"
-              />
-              <div className="min-w-0 flex-1">
-                <p className="font-bold text-base text-white truncate">{user.displayName}</p>
-                <p className="text-sm text-[#C2CEBE] truncate">@{user.username}</p>
-                <p className="mt-0.5 font-mono tabular-nums text-xs text-[#E8CC6C]">
-                  ID {user.id}
-                </p>
-              </div>
-            </div>
+        )}
 
-            <div className="flex flex-col sm:flex-row gap-3">
+        {showOAuthHelp && !oauthConfigured && (
+          <div className="mt-4 w-full max-w-[320px] rounded-xl border border-[#C9A227]/35 bg-[#0E170F]/92 backdrop-blur-sm p-3.5 text-left space-y-2 shadow-lg">
+            <p className="text-[11px] text-[#D5DDD2] leading-relaxed">
+              Adicione <span className="font-mono text-white">ROBLOX_CLIENT_ID</span> e{' '}
+              <span className="font-mono text-white">ROBLOX_CLIENT_SECRET</span> nos Secrets /
+              Environment e cadastre esta URL de retorno no Roblox:
+            </p>
+            <div className="flex items-center gap-2 rounded-lg bg-[#09100A] border border-[#2E4632] px-2.5 py-1.5">
+              <code className="text-[11px] text-[#E4EAE1] font-mono truncate flex-1">
+                {callbackUrl}
+              </code>
               <button
                 type="button"
-                onClick={onGoToRanks}
-                className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#C9A227] text-[#142016] text-sm font-bold hover:bg-[#D8B238] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8CC6C] transition-colors cursor-pointer min-h-[46px]"
+                onClick={handleCopyCallback}
+                aria-label="Copiar URL de retorno"
+                className="p-1 rounded text-[#C2CEBE] hover:text-[#E8CC6C] hover:bg-[#1E3122] transition-colors cursor-pointer shrink-0"
               >
-                <span>Ir para Patentes</span>
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </button>
-
-              <button
-                type="button"
-                onClick={handleLogout}
-                disabled={loggingOut}
-                className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl border border-[#3E5842] bg-[#1A2B1D] text-[#E4EAE1] text-sm font-semibold hover:bg-[#233A27] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A227] disabled:opacity-60 transition-colors cursor-pointer min-h-[46px]"
-              >
-                {loggingOut ? (
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                {copiedCallback ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                 ) : (
-                  <LogOut className="h-4 w-4" aria-hidden="true" />
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                <span>Sair</span>
               </button>
             </div>
-
-            {user.profileUrl && (
-              <a
-                href={user.profileUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#C2CEBE] hover:text-[#E8CC6C] transition-colors"
-              >
-                <span>Abrir perfil no Roblox</span>
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-              </a>
-            )}
-          </div>
-        ) : (
-          <div className="mt-5 space-y-5">
-            <p className="text-sm sm:text-[15px] text-[#D5DDD2] leading-relaxed [text-wrap:balance]">
-              Entre com sua conta oficial do Roblox para acessar e gerenciar as patentes do grupo{' '}
-              <span className="font-mono tabular-nums text-[#E8CC6C]">395546669</span>.
-            </p>
-
-            {error && (
-              <div
-                role="alert"
-                className="flex items-start gap-2.5 rounded-xl border border-red-400/40 bg-red-950/60 p-3.5 text-left text-xs sm:text-sm text-red-100"
-              >
-                <AlertCircle className="h-4 w-4 text-red-300 shrink-0 mt-0.5" aria-hidden="true" />
-                <p className="leading-relaxed">{error}</p>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={handleConnect}
-              disabled={connecting || !configured}
-              className="w-full inline-flex items-center justify-center gap-2.5 px-6 py-3.5 rounded-xl bg-[#C9A227] text-[#142016] text-sm sm:text-[15px] font-bold hover:bg-[#D8B238] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8CC6C] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121D14] disabled:opacity-55 disabled:cursor-not-allowed transition-colors cursor-pointer min-h-[48px]"
-            >
-              {connecting ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  <span>Aguardando login no Roblox...</span>
-                </>
-              ) : (
-                <>
-                  <LogIn className="h-4 w-4" aria-hidden="true" />
-                  <span>Entrar com Roblox</span>
-                </>
-              )}
-            </button>
-
-            {!configured && (
-              <div className="rounded-xl border border-[#C9A227]/30 bg-[#1A2B1D] p-4 text-left space-y-2.5">
-                <div className="flex items-start gap-2 text-xs text-[#E8CC6C] font-semibold">
-                  <Info className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>Configuração pendente para login com Roblox</span>
-                </div>
-                <p className="text-xs text-[#C2CEBE] leading-relaxed">
-                  Adicione <span className="font-mono text-white">ROBLOX_CLIENT_ID</span> e{' '}
-                  <span className="font-mono text-white">ROBLOX_CLIENT_SECRET</span> nos Secrets do
-                  servidor e cadastre a URL de retorno abaixo no Creator Hub do Roblox:
-                </p>
-                <div className="flex items-center gap-2 rounded-lg bg-[#0F1811] border border-[#2E4632] px-3 py-2">
-                  <code className="text-[11px] text-[#E4EAE1] font-mono truncate flex-1">
-                    {callbackUrl}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={handleCopyCallback}
-                    aria-label="Copiar URL de retorno"
-                    className="p-1.5 rounded-md text-[#C2CEBE] hover:text-[#E8CC6C] hover:bg-[#1E3122] transition-colors cursor-pointer shrink-0"
-                  >
-                    {copiedCallback ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={onGoToRanks}
-                  className="w-full pt-1 text-xs font-semibold text-[#D5DDD2] hover:text-[#E8CC6C] underline underline-offset-4 transition-colors cursor-pointer"
-                >
-                  Abrir painel de patentes mesmo assim
-                </button>
-              </div>
-            )}
-
-            <p className="text-[11px] text-[#98A896] leading-relaxed">
-              O login é feito em uma janela segura do próprio Roblox. Sua senha nunca passa por este
-              site.
-            </p>
           </div>
         )}
       </div>

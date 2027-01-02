@@ -22,6 +22,16 @@ import {
   saveOAuthSession,
   type RobloxAuthUser,
 } from './server/oauthHelpers.ts';
+import {
+  checkLoginRateLimit,
+  claimPanelCredential,
+  clearLoginFailures,
+  getPanelAuthMode,
+  isPanelSetupRequired,
+  isTrustedPanelOrigin,
+  recordLoginFailure,
+  verifyPanelCredential,
+} from './server/panelAuth.ts';
 import type {
   FeaturedCreator,
   RobloxAvatarAsset,
@@ -956,36 +966,57 @@ app.get(['/auth/callback', '/auth/callback/'], async (req: Request, res: Respons
   }
 
   try {
-    const tokenController = new AbortController();
-    const tokenTimer = setTimeout(() => tokenController.abort(), REQUEST_TIMEOUT_MS);
-    let tokenResp: globalThis.Response;
-    try {
-      tokenResp = await fetch(ROBLOX_OAUTH_TOKEN_URL, {
-        method: 'POST',
-        signal: tokenController.signal,
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: new URLSearchParams({
-          grant_type: 'authorization_code',
-          client_id: clientId,
-          client_secret: clientSecret,
-          code,
-          redirect_uri: getRedirectUri('/auth/callback'),
-          code_verifier: stateResult.codeVerifier,
-        }),
+    const exchangeToken = async (useBasicAuth: boolean) => {
+      const tokenController = new AbortController();
+      const tokenTimer = setTimeout(() => tokenController.abort(), REQUEST_TIMEOUT_MS);
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      };
+      const formParams = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: getRedirectUri('/auth/callback'),
+        code_verifier: stateResult.codeVerifier,
       });
-    } finally {
-      clearTimeout(tokenTimer);
-    }
 
-    const tokenData = (await tokenResp.json().catch(() => null)) as {
-      access_token?: string;
-      refresh_token?: string;
-      error?: string;
-      error_description?: string;
-    } | null;
+      if (useBasicAuth) {
+        const encoded = Buffer.from(
+          `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`,
+          'utf8',
+        ).toString('base64');
+        headers['Authorization'] = `Basic ${encoded}`;
+      } else {
+        formParams.set('client_id', clientId);
+        formParams.set('client_secret', clientSecret);
+      }
+
+      try {
+        const resp = await fetch(ROBLOX_OAUTH_TOKEN_URL, {
+          method: 'POST',
+          signal: tokenController.signal,
+          headers,
+          body: formParams,
+        });
+        const data = (await resp.json().catch(() => null)) as {
+          access_token?: string;
+          refresh_token?: string;
+          error?: string;
+          error_description?: string;
+        } | null;
+        return { resp, data };
+      } finally {
+        clearTimeout(tokenTimer);
+      }
+    };
+
+    let { resp: tokenResp, data: tokenData } = await exchangeToken(false);
+    if (!tokenResp.ok && (tokenResp.status === 400 || tokenResp.status === 401)) {
+      const errText = `${tokenData?.error ?? ''} ${tokenData?.error_description ?? ''}`.toLowerCase();
+      if (errText.includes('credential') || errText.includes('invalid_client')) {
+        ({ resp: tokenResp, data: tokenData } = await exchangeToken(true));
+      }
+    }
 
     if (!tokenResp.ok || !tokenData?.access_token) {
       throw new Error(tokenData?.error_description || tokenData?.error || 'Token exchange failed');
@@ -1030,6 +1061,58 @@ app.get(['/auth/callback', '/auth/callback/'], async (req: Request, res: Respons
       (typeof userInfo?.name === 'string' && userInfo.name.trim()) ||
       username;
 
+    // Verify membership in target Roblox group (395546669) before creating a session
+    const groupsRes = await fetchJsonOrNull<GroupsRolesResponse>(
+      `https://groups.roblox.com/v1/users/${userId}/groups/roles`,
+    );
+    if (!groupsRes || !Array.isArray(groupsRes.data)) {
+      res
+        .status(500)
+        .type('html')
+        .send(
+          renderOAuthCallbackHtml(
+            false,
+            `Não foi possível verificar se a conta @${username} está no grupo ${TARGET_GROUP_ID}. Tente novamente.`,
+          ),
+        );
+      return;
+    }
+
+    const membershipEntry = groupsRes.data.find(
+      (entry) => entry.group?.id === TARGET_GROUP_ID,
+    );
+    if (!membershipEntry?.group) {
+      const revokeController = new AbortController();
+      const revokeTimer = setTimeout(() => revokeController.abort(), 3000);
+      try {
+        await fetch(ROBLOX_OAUTH_REVOKE_URL, {
+          method: 'POST',
+          signal: revokeController.signal,
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            token: tokenData.access_token,
+            client_id: clientId,
+            client_secret: clientSecret,
+          }),
+        });
+      } catch {
+        // Best-effort revocation when membership check denies access
+      } finally {
+        clearTimeout(revokeTimer);
+      }
+
+      res
+        .status(403)
+        .type('html')
+        .send(
+          renderOAuthCallbackHtml(
+            false,
+            `Acesso negado: a conta @${username} não faz parte do grupo EB do SIT (${TARGET_GROUP_ID}).`,
+          ),
+        );
+      return;
+    }
+
     let avatarUrl = isSafeImageUrl(userInfo?.picture);
     if (!avatarUrl) {
       const headshots = await fetchUserHeadshots([userId], '150x150').catch(() => new Map<number, string>());
@@ -1042,6 +1125,8 @@ app.get(['/auth/callback', '/auth/callback/'], async (req: Request, res: Respons
       displayName,
       avatarUrl,
       profileUrl: isSafeRobloxProfileUrl(userInfo?.profile) ?? `https://www.roblox.com/users/${userId}/profile`,
+      groupRoleName: membershipEntry.role?.name ?? null,
+      groupRoleRank: typeof membershipEntry.role?.rank === 'number' ? membershipEntry.role.rank : null,
     };
 
     const sessionId = crypto.randomBytes(32).toString('hex');
@@ -1054,25 +1139,142 @@ app.get(['/auth/callback', '/auth/callback/'], async (req: Request, res: Respons
     res.type('html').send(renderOAuthCallbackHtml(true));
   } catch (err) {
     console.error('Roblox OAuth callback error:', err);
+    const errMessage = err instanceof Error ? err.message.toLowerCase() : '';
+    const userMessage =
+      errMessage.includes('credential') || errMessage.includes('invalid_client')
+        ? 'ROBLOX_CLIENT_ID ou ROBLOX_CLIENT_SECRET está incorreto nos Secrets. Gere um novo Segredo no app OAuth do Roblox e atualize ROBLOX_CLIENT_SECRET.'
+        : 'Erro ao validar o login no Roblox. Tente novamente.';
     res
       .status(500)
       .type('html')
-      .send(renderOAuthCallbackHtml(false, 'Erro ao validar o login no Roblox. Tente novamente.'));
+      .send(renderOAuthCallbackHtml(false, userMessage));
   }
+});
+
+async function buildPanelAuthUser(username: string): Promise<RobloxAuthUser> {
+  const cleanUsername = username.trim().replace(/^@+/, '');
+  const resolvedId = await resolveUserId(cleanUsername).catch(() => null);
+  if (!resolvedId) {
+    return {
+      id: 0,
+      username: cleanUsername,
+      displayName: cleanUsername,
+      avatarUrl: null,
+      profileUrl: null,
+    };
+  }
+
+  const [usersInfo, headshots] = await Promise.all([
+    fetchBatchUsersInfo([resolvedId]).catch(() => new Map<number, { name: string; displayName: string; hasVerifiedBadge: boolean }>()),
+    fetchUserHeadshots([resolvedId], '420x420').catch(() => new Map<number, string>()),
+  ]);
+
+  const info = usersInfo.get(resolvedId);
+  const avatarUrl = headshots.get(resolvedId) ?? null;
+
+  return {
+    id: resolvedId,
+    username: info?.name ?? cleanUsername,
+    displayName: info?.displayName ?? info?.name ?? cleanUsername,
+    avatarUrl,
+    profileUrl: `https://www.roblox.com/users/${resolvedId}/profile`,
+  };
+}
+
+app.post('/api/auth/panel-setup', async (req: Request, res: Response) => {
+  if (!isTrustedPanelOrigin(req)) {
+    res.status(403).json({ error: 'Origem da requisição não permitida.' });
+    return;
+  }
+
+  const rawUsername = typeof req.body?.username === 'string' ? req.body.username : '';
+  const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  const result = claimPanelCredential(rawUsername, rawPassword);
+  if (!result.ok) {
+    res.status(409).json({ error: result.error });
+    return;
+  }
+
+  const authUser = await buildPanelAuthUser(result.username);
+  const sessionId = crypto.randomBytes(32).toString('hex');
+  saveOAuthSession(sessionId, '', null, authUser);
+
+  res.cookie(SESSION_COOKIE_NAME, sessionId, {
+    ...OAUTH_SESSION_COOKIE_BASE,
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  });
+
+  res.json({
+    ok: true,
+    user: authUser,
+    setupRequired: false,
+  });
+});
+
+app.post('/api/auth/panel-login', async (req: Request, res: Response) => {
+  if (!isTrustedPanelOrigin(req)) {
+    res.status(403).json({ error: 'Origem da requisição não permitida.' });
+    return;
+  }
+
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  if (!checkLoginRateLimit(clientIp)) {
+    res.status(429).json({
+      error: 'Muitas tentativas incorretas. Aguarde alguns minutos e tente novamente.',
+    });
+    return;
+  }
+
+  if (isPanelSetupRequired()) {
+    res.status(409).json({
+      setupRequired: true,
+      error: 'Defina primeiro o nick e a senha do painel.',
+    });
+    return;
+  }
+
+  const rawUsername = typeof req.body?.username === 'string' ? req.body.username : '';
+  const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  const check = verifyPanelCredential(rawUsername, rawPassword);
+  if (!check.ok) {
+    recordLoginFailure(clientIp);
+    res.status(401).json({ error: 'Nick ou senha incorretos.' });
+    return;
+  }
+
+  clearLoginFailures(clientIp);
+
+  const authUser = await buildPanelAuthUser(check.username);
+  const sessionId = crypto.randomBytes(32).toString('hex');
+  saveOAuthSession(sessionId, '', null, authUser);
+
+  res.cookie(SESSION_COOKIE_NAME, sessionId, {
+    ...OAUTH_SESSION_COOKIE_BASE,
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  });
+
+  res.json({
+    ok: true,
+    user: authUser,
+  });
 });
 
 app.get('/api/auth/status', (req: Request, res: Response) => {
   const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
   const session = getOAuthSession(sid);
   res.json({
-    configured: isRobloxOAuthConfigured(),
+    configured: getPanelAuthMode() !== 'unclaimed',
+    oauthConfigured: isRobloxOAuthConfigured(),
+    setupRequired: isPanelSetupRequired(),
     connected: Boolean(session),
     user: session?.user ?? null,
   });
 });
 
 app.post('/api/auth/logout', async (req: Request, res: Response) => {
-  if (!isAllowedRequestOrigin(req.headers.origin)) {
+  if (!isTrustedPanelOrigin(req)) {
     res.status(403).json({ error: 'Origem da requisição não permitida.' });
     return;
   }
